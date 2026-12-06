@@ -1,0 +1,193 @@
+openapi: 3.0.3
+info:
+  title: Delivery Order API
+  version: 1.0.0
+servers:
+  - url: http://localhost:8080
+paths:
+  /api/v1/delivery-orders:
+    post:
+      summary: Create or retrieve an idempotent confirmed delivery order
+      operationId: createDeliveryOrder
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 100 }
+        - in: header
+          name: X-Correlation-Id
+          required: false
+          description: A randomly generated UUIDv4; invalid values are replaced by the service.
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateOrderRequest' }
+      responses:
+        '201':
+          description: New order result
+          headers:
+            Location:
+              description: URI of the created order.
+              schema: { type: string, format: uri-reference }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrderResponse' }
+        '200':
+          description: Previously confirmed order replay
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrderResponse' }
+        '202':
+          description: A matching request is currently being processed. Retry the identical request with the same key after the indicated delay.
+          headers:
+            Retry-After:
+              description: Suggested delay in seconds.
+              required: true
+              schema: { type: integer, example: 2 }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InProgressResponse' }
+              example:
+                status: IN_PROGRESS
+                message: The request is still being processed. Retry with the same idempotency key.
+        '400':
+          description: Invalid request
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '409':
+          description: Idempotency key reused with different content
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '422':
+          description: Pricing evaluated the request and rejected delivery; no order is created
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/BusinessProblem' }
+        '502':
+          description: Pricing returned an unexpected response or client error. No order was created; investigate the integration before retrying the same request and key.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/BusinessProblem' }
+              example:
+                type: about:blank
+                title: Pricing integration error
+                status: 502
+                detail: The pricing service returned an unexpected response.
+                instance: /api/v1/delivery-orders
+                code: PRICING_INTEGRATION_ERROR
+        '503':
+          description: Pricing could not evaluate the request or its circuit is open. No order was created; retry the identical request with the same key after the indicated delay.
+          headers:
+            Retry-After:
+              description: Suggested delay in seconds.
+              required: true
+              schema: { type: integer, example: 2 }
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/BusinessProblem' }
+              example:
+                type: about:blank
+                title: Pricing unavailable
+                status: 503
+                detail: The pricing service could not evaluate this order.
+                instance: /api/v1/delivery-orders
+                code: PRICING_UNAVAILABLE
+  /api/v1/delivery-orders/{orderId}:
+    get:
+      summary: Retrieve a delivery order
+      operationId: getDeliveryOrder
+      parameters:
+        - in: path
+          name: orderId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Order representation
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrderResponse' }
+        '404':
+          description: Order not found
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+components:
+  schemas:
+    CreateOrderRequest:
+      type: object
+      required: [customerReference, sender, recipient, parcel, deliveryType]
+      properties:
+        customerReference: { type: string, minLength: 1, maxLength: 100 }
+        sender: { $ref: '#/components/schemas/Party' }
+        recipient: { $ref: '#/components/schemas/Party' }
+        parcel:
+          type: object
+          required: [weightInGrams]
+          properties:
+            weightInGrams: { type: integer, minimum: 1 }
+        deliveryType: { type: string, enum: [STANDARD, NEXT_DAY, SAME_DAY] }
+    Party:
+      type: object
+      required: [name, postalCode, countryCode]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        postalCode: { type: string, pattern: '^[1-9][0-9]{3}\s?[A-Za-z]{2}$' }
+        countryCode: { type: string, enum: [NL] }
+    OrderResponse:
+      type: object
+      required: [orderId, customerReference, status, price, createdAt]
+      properties:
+        orderId: { type: string, format: uuid }
+        customerReference: { type: string }
+        status:
+          type: string
+          enum: [CONFIRMED]
+        price: { $ref: '#/components/schemas/Price' }
+        priceComponents:
+          type: array
+          items: { $ref: '#/components/schemas/PriceComponent' }
+        rejectionCode: { type: string }
+        message: { type: string }
+        createdAt: { type: string, format: date-time }
+    InProgressResponse:
+      type: object
+      required: [status, message]
+      properties:
+        status: { type: string, enum: [IN_PROGRESS] }
+        message: { type: string }
+    Price:
+      type: object
+      required: [amount, currency]
+      properties:
+        amount: { type: number, example: 8.95 }
+        currency: { type: string, example: EUR }
+    PriceComponent:
+      type: object
+      required: [type, amount]
+      properties:
+        type: { type: string, example: BASE_PRICE }
+        amount: { type: number, example: 6.95 }
+    ProblemDetails:
+      type: object
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string, format: uri-reference }
+        errors: { type: object, additionalProperties: { type: string } }
+    BusinessProblem:
+      type: object
+      required: [type, title, status, detail, instance, code]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string, format: uri-reference }
+        code: { type: string, example: PRICING_UNAVAILABLE }
